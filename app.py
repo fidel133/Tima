@@ -43,7 +43,14 @@ class PgConnWrapper:
 
 def get_db():
     if DATABASE_URL and psycopg2:
-        c = PgConnWrapper(psycopg2.connect(DATABASE_URL))
+        db_url = DATABASE_URL
+        if "://" in db_url and "@" in db_url:
+            scheme, rest = db_url.split("://", 1)
+            creds, host = rest.rsplit("@", 1)
+            if ":" in creds:
+                u, p = creds.split(":", 1)
+                db_url = f"{scheme}://{u}:{urllib.parse.quote(p, safe='')}@{host}"
+        c = PgConnWrapper(psycopg2.connect(db_url))
         c.execute('CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY, "user" TEXT UNIQUE, pwd TEXT, biz TEXT, pay TEXT, owner_email TEXT DEFAULT \'\', ref_text TEXT DEFAULT \'Account / Ref No.\', f1_text TEXT DEFAULT \'Main Fee\', f2_text TEXT DEFAULT \'Extra\', grace INT DEFAULT 3)')
         c.execute("CREATE TABLE IF NOT EXISTS bills (id SERIAL PRIMARY KEY, uid INT, ref TEXT, name TEXT, phone TEXT, email TEXT DEFAULT '', f1 INT, f2 INT, amt_paid INT DEFAULT 0, due TEXT, paid INT DEFAULT 0, paid_date TEXT DEFAULT '', mpesa_code TEXT DEFAULT '')")
     else:
@@ -123,7 +130,7 @@ def signup():
     try:
         cur = c.execute("INSERT INTO users (user,pwd,biz,pay,ref,f1,f2,grace) VALUES (?,?,?,?,?,?,?,?)", (f["user"].strip().lower(), f["pwd"], f["biz"].strip(), f["pay"].strip(), ref, f1, f2, int(f["grace"] or 3)))
         c.commit(); session["uid"] = cur.lastrowid; c.close(); return redirect("/")
-    except sqlite3.IntegrityError:
+    except Exception:
         c.close(); return render_template_string(AUTH_HTML, err="Username already taken")
 
 @app.route("/logout")
