@@ -1,16 +1,56 @@
 import os, io, csv, sqlite3, urllib.parse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from flask import Flask, render_template_string, request, redirect, session, Response
+try:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+except ImportError:
+    psycopg2 = None
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "multi-tenant-bill-99")
+app.permanent_session_lifetime = timedelta(days=30)
+
+@app.before_request
+def keep_logged_in():
+    session.permanent = True
+
 DB = "bills.db"
+DATABASE_URL = os.environ.get("DATABASE_URL")
+
+class PgCursorWrapper:
+    def __init__(self, cur):
+        self.cur = cur
+    def execute(self, sql, params=()):
+        sql = sql.replace("?", "%s").replace("WHERE user=", 'WHERE "user"=').replace("users (user,", 'users ("user",')
+        self.cur.execute(sql, params)
+        return self
+    def fetchone(self):
+        return self.cur.fetchone()
+    def fetchall(self):
+        return self.cur.fetchall()
+
+class PgConnWrapper:
+    def __init__(self, conn):
+        self.conn = conn
+    def execute(self, sql, params=()):
+        cur = PgCursorWrapper(self.conn.cursor(cursor_factory=RealDictCursor))
+        return cur.execute(sql, params)
+    def commit(self):
+        self.conn.commit()
+    def close(self):
+        self.conn.close()
 
 def get_db():
-    c = sqlite3.connect(DB)
-    c.row_factory = sqlite3.Row
-    c.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT UNIQUE, pwd TEXT, biz TEXT, pay TEXT, owner_email TEXT DEFAULT '', ref TEXT DEFAULT 'Account / Ref No.', f1 TEXT DEFAULT 'Main Fee', f2 TEXT DEFAULT 'Extra', grace INT DEFAULT 3)")
-    c.execute("CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INT, ref TEXT, name TEXT, phone TEXT, email TEXT DEFAULT '', f1 INT, f2 INT, amt_paid INT DEFAULT 0, due TEXT, paid INT DEFAULT 0, paid_date TEXT DEFAULT '', mpesa_code TEXT DEFAULT '')")
+    if DATABASE_URL and psycopg2:
+        c = PgConnWrapper(psycopg2.connect(DATABASE_URL))
+        c.execute('CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY, "user" TEXT UNIQUE, pwd TEXT, biz TEXT, pay TEXT, owner_email TEXT DEFAULT \'\', ref_text TEXT DEFAULT \'Account / Ref No.\', f1_text TEXT DEFAULT \'Main Fee\', f2_text TEXT DEFAULT \'Extra\', grace INT DEFAULT 3)')
+        c.execute("CREATE TABLE IF NOT EXISTS bills (id SERIAL PRIMARY KEY, uid INT, ref TEXT, name TEXT, phone TEXT, email TEXT DEFAULT '', f1 INT, f2 INT, amt_paid INT DEFAULT 0, due TEXT, paid INT DEFAULT 0, paid_date TEXT DEFAULT '', mpesa_code TEXT DEFAULT '')")
+    else:
+        c = sqlite3.connect(DB)
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT UNIQUE, pwd TEXT, biz TEXT, pay TEXT, owner_email TEXT DEFAULT '', ref_text TEXT DEFAULT 'Account / Ref No.', f1_text DEFAULT 'Main Fee', f2_text DEFAULT 'Extra', grace INT DEFAULT 3)")
+        c.execute("CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INT, ref TEXT, name TEXT, phone TEXT, email TEXT DEFAULT '', f1 INT, f2 INT, amt_paid INT DEFAULT 0, due TEXT, paid INT DEFAULT 0, paid_date TEXT DEFAULT '', mpesa_code TEXT DEFAULT '')")
     return c
 
 def clean_phone(p):
